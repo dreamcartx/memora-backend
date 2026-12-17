@@ -1,0 +1,22 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+coverage/
+storage/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Environment & Credentials (NEVER commit secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.p8
+*service-account*.json
+
+# OS
+.DS_Store
+Thumbs.db

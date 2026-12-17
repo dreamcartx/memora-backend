@@ -1,0 +1,663 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum SubscriptionTier {
+  FREE
+  PREMIUM
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  IN_GRACE_PERIOD
+  ON_HOLD
+  CANCELLED
+  EXPIRED
+  PAUSED
+}
+
+enum BillingInterval {
+  WEEKLY
+  MONTHLY
+  THREE_MONTHS
+  SIX_MONTHS
+  YEARLY
+}
+
+enum RecordingStatus {
+  RECORDING
+  PAUSED
+  STOPPED
+  TRANSCRIBING
+  ANALYSING
+  COMPLETED
+  FAILED
+  EXPIRED
+}
+
+enum ChunkUploadStatus {
+  LOCAL_ONLY
+  UPLOADING
+  UPLOADED
+  FAILED
+  EXPIRED
+}
+
+enum TranscriptStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum SummaryStatus {
+  EMPTY
+  PARTIAL
+  COMPLETE
+  FAILED
+}
+
+enum MemoryCategory {
+  CONVERSATION
+  KEY_POINT
+  DECISION
+  COMMITMENT
+  GOAL
+  IDEA
+  LEARNING
+  PROBLEM
+  FOLLOW_UP
+  IMPORTANT_DATE
+  PERSONAL_INFO
+}
+
+enum FactConfidenceType {
+  CONFIRMED_FACT
+  AI_SUGGESTION
+  AI_INTERPRETATION
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskStatus {
+  SUGGESTED
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  DISMISSED
+}
+
+enum ModelCategory {
+  SPEECH_TO_TEXT
+  TEXT_LLM
+}
+
+enum ModelRuntime {
+  WHISPER_CPP_GGML
+  LLAMA_CPP_GGUF
+  ONNX_WHISPER
+  MEDIAPIPE_TASK
+}
+
+enum DownloadStatus {
+  NOT_DOWNLOADED
+  DOWNLOADING
+  PAUSED
+  VERIFYING
+  INSTALLED
+  FAILED
+  REMOVED
+}
+
+enum ProcessingJobType {
+  TRANSCRIPTION
+  AI_ANALYSIS
+  DAILY_SUMMARY
+  RETENTION_CLEANUP
+}
+
+enum ProcessingJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum DeletionScope {
+  RECORDING_ONLY
+  EXPIRED_AUDIO
+  ALL_RECORDINGS
+  ACCOUNT_FULL
+}
+
+enum DeletionStatus {
+  REQUESTED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+// ============================================================================
+// 1. USER, SETTINGS & AUTH SESSIONS
+// ============================================================================
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  displayName  String
+  timezone     String    @default("Asia/Kolkata")
+  isActive     Boolean   @default(true)
+  deletedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  settings             UserSettings?
+  deviceSessions       DeviceSession[]
+  subscriptions        Subscription[]
+  entitlement          SubscriptionEntitlement?
+  recordingSessions    RecordingSession[]
+  audioChunks          AudioChunk[]
+  transcripts          Transcript[]
+  speakers             Speaker[]
+  dailySummaries       DailySummary[]
+  personalMemories     PersonalMemory[]
+  tasks                Task[]
+  installedModels      InstalledModel[]
+  modelDownloads       ModelDownload[]
+  aiProcessingJobs     AIProcessingJob[]
+  usageRecords         UsageRecord[]
+  notifications        Notification[]
+  dataDeletionRequests DataDeletionRequest[]
+
+  @@index([email])
+  @@index([deletedAt])
+}
+
+model UserSettings {
+  id                          String   @id @default(cuid())
+  userId                      String   @unique
+  microphoneConsentGranted    Boolean  @default(false)
+  microphoneConsentAt         DateTime?
+  cloudBackupEnabled          Boolean  @default(false)
+  cloudAiOptIn                Boolean  @default(false)
+  cloudAiOptInAt              DateTime?
+  chunkDurationMinutes        Int      @default(10)
+  sampleRateHz                Int      @default(16000)
+  audioCodec                  String   @default("AAC_LC")
+  dailySummaryHour            Int      @default(21)
+  transcriptRetentionDays     Int      @default(90)
+  summaryRetentionDays        Int      @default(30)
+  preExpirationNotifyHours    Int      @default(4)
+  activeSttModelKey           String?
+  activeLlmModelKey           String?
+  themeMode                   String   @default("DARK")
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model DeviceSession {
+  id               String    @id @default(cuid())
+  userId           String
+  deviceUuid       String
+  deviceName       String
+  refreshTokenHash String    @unique
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+// ============================================================================
+// 2. SUBSCRIPTIONS & CONFIGURABLE RETENTION ENTITLEMENTS
+// ============================================================================
+
+model Subscription {
+  id                  String             @id @default(cuid())
+  userId              String
+  tier                SubscriptionTier   @default(FREE)
+  billingInterval     BillingInterval    @default(MONTHLY)
+  retentionDays       Int                @default(1)
+  status              SubscriptionStatus @default(ACTIVE)
+  googlePlayProductId String?
+  orderId             String?            @unique
+  purchaseTokenHash   String?            @unique
+  autoRenewing        Boolean            @default(false)
+  startedAt           DateTime           @default(now())
+  currentPeriodEndAt  DateTime?
+  gracePeriodEndAt    DateTime?
+  cancelledAt         DateTime?
+  expiredNotifiedAt   DateTime?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([currentPeriodEndAt])
+}
+
+model SubscriptionEntitlement {
+  id                    String           @id @default(cuid())
+  userId                String           @unique
+  tier                  SubscriptionTier @default(FREE)
+  audioRetentionHours   Int              @default(24)
+  dailyAskAiLimit       Int              @default(10)
+  searchHistoryDays     Int              @default(1)
+  advancedInsights      Boolean          @default(false)
+  advancedExport        Boolean          @default(false)
+  validUntil            DateTime?
+  downgradeNoticeSentAt DateTime?
+  updatedAt             DateTime         @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ============================================================================
+// 3. RECORDINGS, ENCRYPTED AUDIO CHUNKS, TRANSCRIPTS & SPEAKERS
+// ============================================================================
+
+model RecordingSession {
+  id                String          @id @default(cuid())
+  userId            String
+  clientId          String?
+  title             String
+  recordingDate     DateTime        @db.Date
+  timeSlotCode      String          @default("06_12")
+  startedAt         DateTime
+  endedAt           DateTime?
+  durationSeconds   Int             @default(0)
+  sampleRateHz      Int             @default(16000)
+  channels          Int             @default(1)
+  codec             String          @default("AAC_LC")
+  isEncrypted       Boolean         @default(true)
+  status            RecordingStatus @default(STOPPED)
+  detectedLanguage  String?
+  audioExpiresAt    DateTime
+  audioDeletedAt    DateTime?
+  expirationNotified Boolean        @default(false)
+  deletedAt         DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chunks           AudioChunk[]
+  transcript       Transcript?
+  memoryReferences MemoryReference[]
+  aiJobs           AIProcessingJob[]
+
+  @@unique([userId, clientId])
+  @@index([userId, recordingDate])
+  @@index([userId, timeSlotCode])
+  @@index([userId, audioExpiresAt])
+  @@index([deletedAt])
+}
+
+model AudioChunk {
+  id                 String            @id @default(cuid())
+  userId             String
+  recordingSessionId String
+  clientId           String?
+  sequenceIndex      Int
+  startedAt          DateTime
+  endedAt            DateTime
+  durationSeconds    Int
+  sizeBytes          BigInt
+  sha256Checksum     String
+  encryptionAlg      String            @default("AES-256-GCM")
+  storageKey         String?
+  uploadStatus       ChunkUploadStatus @default(LOCAL_ONLY)
+  bytesUploaded      BigInt            @default(0)
+  expiresAt          DateTime
+  deletedAt          DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recordingSession RecordingSession @relation(fields: [recordingSessionId], references: [id], onDelete: Cascade)
+
+  @@unique([recordingSessionId, sequenceIndex])
+  @@unique([userId, clientId])
+  @@index([userId, expiresAt])
+  @@index([uploadStatus])
+}
+
+model Speaker {
+  id                 String   @id @default(cuid())
+  userId             String
+  label              String
+  displayName        String?
+  isUserConfirmed    Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user     User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  segments TranscriptSegment[]
+
+  @@unique([userId, label])
+  @@index([userId])
+}
+
+model Transcript {
+  id                 String           @id @default(cuid())
+  userId             String
+  recordingSessionId String           @unique
+  fullText           String           @default("")
+  primaryLanguage    String?
+  modelKeyUsed       String?
+  status             TranscriptStatus @default(PENDING)
+  isUserEdited       Boolean          @default(false)
+  hasLowConfidence   Boolean          @default(false)
+  wordCount          Int              @default(0)
+  deletedAt          DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  user             User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recordingSession RecordingSession    @relation(fields: [recordingSessionId], references: [id], onDelete: Cascade)
+  segments         TranscriptSegment[]
+
+  @@index([userId, status])
+  @@index([deletedAt])
+}
+
+model TranscriptSegment {
+  id               String   @id @default(cuid())
+  transcriptId     String
+  speakerId        String?
+  sequenceIndex    Int
+  startMs          Int
+  endMs            Int
+  text             String
+  language         String?
+  confidence       Float    @default(1.0)
+  isLowConfidence  Boolean  @default(false)
+  isUserEdited     Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  transcript Transcript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+  speaker    Speaker?   @relation(fields: [speakerId], references: [id], onDelete: SetNull)
+
+  @@unique([transcriptId, sequenceIndex])
+  @@index([transcriptId, startMs])
+}
+
+// ============================================================================
+// 4. 11-SECTION DAILY SUMMARIES, PERSONAL MEMORIES & TASKS
+// ============================================================================
+
+model DailySummary {
+  id                  String        @id @default(cuid())
+  userId              String
+  summaryDate         DateTime      @db.Date
+  timezone            String        @default("Asia/Kolkata")
+  status              SummaryStatus @default(COMPLETE)
+  completenessNotice  String?
+  modelKeyUsed        String?
+  totalAudioSeconds   Int           @default(0)
+  recordingsCount     Int           @default(0)
+  failedCount         Int           @default(0)
+  isUserEdited        Boolean       @default(false)
+  isSavedPermanently  Boolean       @default(false)
+  isPinned            Boolean       @default(false)
+  expiresAt           DateTime?
+  deletedAt           DateTime?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sections SummarySection[]
+
+  @@unique([userId, summaryDate])
+  @@index([userId, summaryDate])
+}
+
+model SummarySection {
+  id             String   @id @default(cuid())
+  dailySummaryId String
+  sectionOrder   Int
+  sectionKey     String
+  title          String
+  content        String
+  itemsJson      Json?
+  isUserEdited   Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  dailySummary DailySummary @relation(fields: [dailySummaryId], references: [id], onDelete: Cascade)
+
+  @@unique([dailySummaryId, sectionKey])
+  @@index([dailySummaryId, sectionOrder])
+}
+
+model PersonalMemory {
+  id                 String             @id @default(cuid())
+  userId             String
+  clientId           String?
+  title              String
+  content            String
+  category           MemoryCategory
+  factType           FactConfidenceType @default(CONFIRMED_FACT)
+  isPinned           Boolean            @default(false)
+  isConfirmed        Boolean            @default(true)
+  tags               String[]           @default([])
+  eventDate          DateTime?
+  deletedAt          DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  references MemoryReference[]
+
+  @@unique([userId, clientId])
+  @@index([userId, category, createdAt])
+  @@index([deletedAt])
+}
+
+model MemoryReference {
+  id                 String   @id @default(cuid())
+  memoryId           String
+  recordingSessionId String?
+  transcriptSegmentId String?
+  sourceLabel        String
+  excerpt            String?
+  timestampMs        Int?
+  recordedAt         DateTime
+  isAudioExpired     Boolean  @default(false)
+  createdAt          DateTime @default(now())
+
+  memory           PersonalMemory    @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+  recordingSession RecordingSession? @relation(fields: [recordingSessionId], references: [id], onDelete: SetNull)
+
+  @@index([memoryId])
+  @@index([recordingSessionId])
+}
+
+model Task {
+  id                 String             @id @default(cuid())
+  userId             String
+  clientId           String?
+  title              String
+  description        String             @default("")
+  priority           TaskPriority       @default(MEDIUM)
+  status             TaskStatus         @default(PENDING)
+  factType           FactConfidenceType @default(CONFIRMED_FACT)
+  sourceRecordingId  String?
+  sourceTimestampMs  Int?
+  dueAt              DateTime?
+  completedAt        DateTime?
+  deletedAt          DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, clientId])
+  @@index([userId, status, dueAt])
+}
+
+// ============================================================================
+// 5. VERIFIED MODEL REGISTRY, DOWNLOADS & AI PROCESSING JOBS
+// ============================================================================
+
+model AIModel {
+  id                 String        @id @default(cuid())
+  modelKey           String        @unique
+  name               String
+  category           ModelCategory
+  runtime            ModelRuntime
+  version            String
+  description        String
+  supportedLanguages String[]
+  supportedAbis      String[]
+  minRamMb           Int
+  sizeBytes          BigInt
+  requiredFreeBytes  BigInt
+  downloadUrl        String
+  sha256Checksum     String
+  license            String
+  recommendedTier    String        @default("Mid-range (6 GB+)")
+  isEnabled          Boolean       @default(true)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  installedModels InstalledModel[]
+  downloads       ModelDownload[]
+
+  @@index([category, isEnabled])
+}
+
+model InstalledModel {
+  id               String   @id @default(cuid())
+  userId           String
+  modelId          String
+  deviceUuid       String
+  localPath        String
+  checksumVerified Boolean  @default(false)
+  isActive         Boolean  @default(false)
+  installedAt      DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user  User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  model AIModel @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, modelId, deviceUuid])
+  @@index([userId, isActive])
+}
+
+model ModelDownload {
+  id              String         @id @default(cuid())
+  userId          String
+  modelId         String
+  deviceUuid      String
+  status          DownloadStatus @default(NOT_DOWNLOADED)
+  bytesDownloaded BigInt         @default(0)
+  totalBytes      BigInt         @default(0)
+  errorMessage    String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  updatedAt       DateTime       @updatedAt
+
+  user  User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  model AIModel @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, modelId, deviceUuid])
+  @@index([userId, status])
+}
+
+model AIProcessingJob {
+  id                 String              @id @default(cuid())
+  userId             String
+  recordingSessionId String?
+  jobType            ProcessingJobType
+  idempotencyKey     String
+  status             ProcessingJobStatus @default(QUEUED)
+  modelKey           String?
+  attempts           Int                 @default(0)
+  errorMessage       String?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recordingSession RecordingSession? @relation(fields: [recordingSessionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, status, jobType])
+}
+
+// ============================================================================
+// 6. USAGE TRACKING, NOTIFICATIONS & DATA DELETION
+// ============================================================================
+
+model UsageRecord {
+  id             String   @id @default(cuid())
+  userId         String
+  usageType      String
+  quantity       Int      @default(1)
+  audioBytes     BigInt   @default(0)
+  modelBytes     BigInt   @default(0)
+  tokensUsed     Int      @default(0)
+  recordedDate   DateTime @db.Date
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usageType, recordedDate])
+}
+
+model Notification {
+  id          String    @id @default(cuid())
+  userId      String
+  type        String
+  title       String
+  body        String
+  metadata    Json?
+  isRead      Boolean   @default(false)
+  scheduledAt DateTime?
+  sentAt      DateTime  @default(now())
+  createdAt   DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model DataDeletionRequest {
+  id          String         @id @default(cuid())
+  userId      String
+  scope       DeletionScope
+  targetId    String?
+  status      DeletionStatus @default(REQUESTED)
+  requestedAt DateTime       @default(now())
+  completedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, requestedAt])
+}
